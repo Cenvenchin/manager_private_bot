@@ -336,16 +336,34 @@ def add_income(user_id, amount, service, created_at=None):
         return cursor.lastrowid
 
 
-def get_user_total_income(user_id):
-    """Возвращает суммарный доход конкретного пользователя."""
-
+def get_user_total_income(user_id, period=""):
+    """Возвращает доход за всё время, месяц или день."""
     with get_connection() as conn:
         result = conn.execute("""
             SELECT COALESCE(SUM(amount), 0) AS total
             FROM incomes
-            WHERE user_id = ?
-        """, (user_id,)).fetchone()
+            WHERE user_id = :user_id
+              AND substr(created_at, 1, length(:period)) = :period
+        """, {"user_id": user_id, "period": period}).fetchone()
 
         return result["total"]
+
+
+def get_user_income_periods(user_id, month=""):
+    """Возвращает месяцы с доходами или дни с доходами за указанный месяц."""
+    with get_connection() as conn:
+        rows = conn.execute("""
+            SELECT DISTINCT substr(created_at, 1, :date_length) AS period
+            FROM incomes
+            WHERE user_id = :user_id
+              AND substr(created_at, 1, length(:month)) = :month
+            ORDER BY period DESC
+        """, {
+            "user_id": user_id,
+            "month": month,
+            "date_length": 10 if month else 7,
+        }).fetchall()
+
+        return [row["period"] for row in rows]
 
 

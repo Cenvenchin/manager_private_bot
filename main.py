@@ -12,6 +12,7 @@ import os
 from config import BOT_TOKEN, ADMIN_ID
 from database import (init_db, ensure_admin, register_user, get_user_by_telegram_id, add_income, get_user_total_income)
 from database import migrate_income_service_constraint
+from database import get_user_income_periods
 
 
 load_dotenv()
@@ -422,46 +423,97 @@ def show_total_income(message):
 
 
 
-@bot.message_handler(commands=['start'])
-def start(message):
 
-    telegram_id = message.from_user.id
+INCOME_MONTH_NAMES = (
+    "Январь", "Февраль", "Март", "Апрель", "Май", "Июнь",
+    "Июль", "Август", "Сентябрь", "Октябрь", "Ноябрь", "Декабрь",
+)
 
 
-    user, created = register_user(
-        telegram_id=telegram_id,
-        first_name=message.from_user.first_name,
-        username=message.from_user.username
+def format_income_period(period):
+    if len(period) == 7:
+        year, month = period.split("-")
+        return f"{INCOME_MONTH_NAMES[int(month) - 1]} {year}"
+
+    year, month, day = period.split("-")
+    return f"{day}.{month}.{year}"
+
+
+@bot.message_handler(func=lambda message: message.text == "🗓️ Доходы за период")
+def show_income_period_menu(message):
+    user = get_user_by_telegram_id(message.from_user.id)
+    if not user or user["status"] != "active":
+        bot.send_message(message.chat.id, "Нет доступа.")
+        return
+
+    markup = InlineKeyboardMarkup(row_width=1)
+    markup.add(
+        InlineKeyboardButton("Суммарный доход", callback_data="income_report:total"),
+        InlineKeyboardButton("Доход за месяц", callback_data="income_report:months"),
+        InlineKeyboardButton(
+            "Доход за конкретный день", callback_data="income_report:day_months"
+        ),
     )
+    bot.send_message(message.chat.id, "Какой доход показать?", reply_markup=markup)
 
-    if created and telegram_id != ADMIN_ID:
 
-        username = (
-            f"@{message.from_user.username}"
-            if message.from_user.username
-            else "Не указан"
-        )
+@bot.callback_query_handler(
+    func=lambda call: bool(call.data) and call.data.startswith("income_report:")
+)
+def handle_income_report(call):
+    user = get_user_by_telegram_id(call.from_user.id)
+    if not user or user["status"] != "active":
+        bot.answer_callback_query(call.id, "Нет доступа.", show_alert=True)
+        return
 
-        try:
-            bot.send_message(
-                ADMIN_ID,
-                "🆕 Новый пользователь зарегистрировался!\n\n"
-                f"Имя: {message.from_user.first_name}\n"
-                f"Username: {username}\n"
-                f"Telegram ID: {telegram_id}"
-            )
-        except Exception as error:
-            print(f"Не удалось уведомить администратора: {error}")
+    bot.answer_callback_query(call.id)
+    chat_id = call.message.chat.id
+    action, _, period = call.data.removeprefix("income_report:").partition(":")
+    user_id = user["id"]
 
-    if user["status"] == "active":
+    if action in ("months", "day_months", "days"):
+        if action == "days" and not re.fullmatch(r"\d{4}-(?:0[1-9]|1[0-2])", period):
+            return
 
-        bot.send_message(
-            message.chat.id,
-            "Привет! Это бот для учёта доходов 💵\n"
-            "выберите действие в меню:",
-            reply_markup=main_menu()
-        )
+        periods = get_user_income_periods(user_id, period if action == "days" else "")
+        if not periods:
+            bot.send_message(chat_id, "За этот период записей о доходах пока нет.")
+            return
 
+        if action == "days":
+            prompt = f"Выберите день · {format_income_period(period)}"
+            next_action = "day"
+        else:
+            prompt = "Выберите месяц"
+            next_action = "month" if action == "months" else "days"
+
+        for start in range(0, len(periods), 48):
+            markup = InlineKeyboardMarkup(row_width=3 if action == "days" else 2)
+            buttons = [
+                InlineKeyboardButton(
+                    format_income_period(value),
+                    callback_data=f"income_report:{next_action}:{value}",
+                )
+                for value in periods[start:start + 48]
+            ]
+            markup.add(*buttons)
+            bot.send_message(chat_id, prompt, reply_markup=markup)
+        return
+
+    if action == "total":
+        title = "Суммарный доход за всё время"
+        period = ""
+    elif action == "month" and re.fullmatch(r"\d{4}-(?:0[1-9]|1[0-2])", period):
+        title = f"Доход за месяц · {format_income_period(period)}"
+    elif action == "day" and re.fullmatch(r"\d{4}-(?:0[1-9]|1[0-2])-\d{2}", period):
+        title = f"Доход за {format_income_period(period)}"
+    else:
+        return
+
+    total = get_user_total_income(user_id, period)
+    rubles, kopecks = divmod(total, 100)
+    formatted_rubles = f"{rubles:,}".replace(",", " ")
+    bot.send_message(chat_id, f"💰 {title}\n{formatted_rubles},{kopecks:02d} ₽")
 
 
 if __name__ == "__main__":
