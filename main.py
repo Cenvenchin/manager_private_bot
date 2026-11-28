@@ -395,35 +395,6 @@ def skip_income_service(call):
     )
 
 
-
-@bot.message_handler(func=lambda message: message.text == "🗓️ Доходы за период")
-def show_total_income(message):
-
-    telegram_id = message.from_user.id
-
-    user = get_user_by_telegram_id(telegram_id)
-
-    if not user or user["status"] != "active":
-        bot.send_message(message.chat.id, "Нет доступа.")
-        return
-
-    total_kopecks = get_user_total_income(user["id"])
-
-    rubles, kopecks = divmod(total_kopecks, 100)
-
-    formatted_amount = f"{rubles:,}".replace(",", " ")
-
-    bot.send_message(
-        message.chat.id,
-        f"💰 Ваш суммарный доход: "
-        f"{formatted_amount},{kopecks:02d} ₽\n\n"
-        f"ВАЖНО: Данная функция находится в разработке\n"
-        f"пока что бот выводит только суммарный доход!"
-    )
-
-
-
-
 INCOME_MONTH_NAMES = (
     "Январь", "Февраль", "Март", "Апрель", "Май", "Июнь",
     "Июль", "Август", "Сентябрь", "Октябрь", "Ноябрь", "Декабрь",
@@ -515,6 +486,41 @@ def handle_income_report(call):
     formatted_rubles = f"{rubles:,}".replace(",", " ")
     bot.send_message(chat_id, f"💰 {title}\n{formatted_rubles},{kopecks:02d} ₽")
 
+@bot.message_handler(commands=["start"])
+def start(message):
+    telegram_id = message.from_user.id
+
+    user, created = register_user(
+        telegram_id=telegram_id,
+        first_name=message.from_user.first_name,
+        username=message.from_user.username,
+    )
+
+    if created and telegram_id != ADMIN_ID:
+        username = (
+            f"@{message.from_user.username}"
+            if message.from_user.username
+            else "Не указан"
+        )
+
+        try:
+            bot.send_message(
+                ADMIN_ID,
+                "🆕 Новый пользователь зарегистрировался!\n\n"
+                f"Имя: {message.from_user.first_name}\n"
+                f"Username: {username}\n"
+                f"Telegram ID: {telegram_id}",
+            )
+        except Exception as error:
+            print(f"Не удалось уведомить администратора: {error}")
+
+    if user["status"] == "active":
+        bot.send_message(
+            message.chat.id,
+            "Привет! Это бот для учёта доходов 💵\n"
+            "выберите действие в меню:",
+            reply_markup=main_menu(),
+        )
 
 if __name__ == "__main__":
     init_db()
