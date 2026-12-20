@@ -13,6 +13,14 @@ from config import BOT_TOKEN, ADMIN_ID
 from database import (init_db, ensure_admin, register_user, get_user_by_telegram_id, add_income, get_user_total_income)
 from database import migrate_income_service_constraint
 from database import get_user_income_periods
+from datetime import timedelta
+from io import BytesIO
+from threading import Lock
+
+from matplotlib.figure import Figure
+from matplotlib.backends.backend_agg import FigureCanvasAgg
+
+from database import get_income_statistics, get_income_history
 
 
 load_dotenv()
@@ -485,6 +493,533 @@ def handle_income_report(call):
     rubles, kopecks = divmod(total, 100)
     formatted_rubles = f"{rubles:,}".replace(",", " ")
     bot.send_message(chat_id, f"💰 {title}\n{formatted_rubles},{kopecks:02d} ₽")
+
+@bot.message_handler(func=lambda message: message.text == "📊 Статистика")
+def show_statistics(message):
+
+    user = get_user_by_telegram_id(message.from_user.id)
+
+    if not user or user["status"] != "active":
+        bot.send_message(message.chat.id, "Нет доступа.")
+        return
+
+    if message.chat.type != "private":
+        bot.send_message(message.chat.id, "Открой личный чат с ботом.")
+        return
+
+    markup = InlineKeyboardMarkup(row_width=1)
+
+    markup.add(
+        InlineKeyboardButton(
+            "📅 За неделю",
+            callback_data="stats_week"
+        ),
+        InlineKeyboardButton(
+            "🗓 За месяц",
+            callback_data="stats_month"
+        ),
+        InlineKeyboardButton(
+            "📈 За год",
+            callback_data="stats_year"
+        )
+    )
+
+    bot.send_message(
+        message.chat.id,
+        "📊 Статистика доходов\n\n"
+        "Выберите интересующий вас период:",
+        reply_markup=markup
+    )
+
+chart_lock = Lock()
+
+
+def format_money(amount):
+    rubles, kopecks = divmod(amount, 100)
+
+    return (
+        f"{rubles:,}".replace(",", " ")
+        + f",{kopecks:02d} ₽"
+    )
+
+
+def create_income_chart(labels, amounts, title, interval):
+
+    with chart_lock:
+
+        fig = Figure(figsize=(11, 6), dpi=140)
+        canvas = FigureCanvasAgg(fig)
+
+        fig.patch.set_facecolor("#101C30")
+
+        ax = fig.add_axes([0.13, 0.15, 0.83, 0.49])
+        ax.set_facecolor("#101C30")
+
+        maximum = max(amounts)
+        total = sum(amounts)
+
+        # Переводим копейки в рубли
+        values = [amount / 100 for amount in amounts]
+
+        colors = [
+            "#60EDC0" if amount == maximum else "#629AFB"
+            for amount in amounts
+        ]
+
+        bars = ax.bar(
+            range(len(labels)),
+            values,
+            color=colors,
+            width=0.65,
+            zorder=3
+        )
+
+        # Заголовок
+        fig.text(
+            0.05, 0.91,
+            title,
+            fontsize=21,
+            color="white",
+            fontweight="bold"
+        )
+
+        # Даты периода
+        fig.text(
+            0.95, 0.91,
+            interval,
+            fontsize=14,
+            color="#ADC1D9",
+            ha="right"
+        )
+
+        # Общая сумма
+        fig.text(
+            0.05, 0.81,
+            "Общий доход",
+            fontsize=14,
+            color="#ADC1D9"
+        )
+
+        fig.text(
+            0.05, 0.72,
+            format_money(total),
+            fontsize=24,
+            color="white",
+            fontweight="bold"
+        )
+
+        # Максимальный доход
+        fig.text(
+            0.95, 0.81,
+            "Максимальный доход",
+            fontsize=14,
+            color="#ADC1D9",
+            ha="right"
+        )
+
+        fig.text(
+            0.95, 0.72,
+            format_money(maximum),
+            fontsize=20,
+            color="#60EDC0",
+            fontweight="bold",
+            ha="right"
+        )
+
+        # Подписи дат
+        if len(labels) > 12:
+            positions = [0, 5, 10, 15, 20, 25, 29]
+        else:
+            positions = list(range(len(labels)))
+
+        ax.set_xticks(positions)
+        ax.set_xticklabels(
+            [labels[i] for i in positions],
+            fontsize=11
+        )
+
+        ax.tick_params(
+            axis="both",
+            colors="#ADC1D9",
+            length=0,
+            pad=10
+        )
+
+        ax.set_ylabel(
+            "Доход, ₽",
+            color="#ADC1D9",
+            fontsize=12
+        )
+
+        ax.set_ylim(0, max(values) * 1.25)
+
+        # Горизонтальная сетка
+        ax.grid(
+            axis="y",
+            color="#2A3C56",
+            linewidth=1
+        )
+
+        # Убираем рамки
+        for spine in ax.spines.values():
+            spine.set_visible(False)
+
+        # Подписываем суммы над столбцами недели
+        if len(labels) == 7:
+
+            for bar, amount in zip(bars, amounts):
+
+                ax.annotate(
+                    format_money(amount).removesuffix(" ₽")
+                    .removesuffix(",00"),
+                    (
+                        bar.get_x() + bar.get_width() / 2,
+                        bar.get_height()
+                    ),
+                    xytext=(0, 5),
+                    textcoords="offset points",
+                    ha="center",
+                    color="white",
+                    fontsize=10,
+                    fontweight="bold"
+                )
+
+        # Сохраняем график в оперативную память
+        image = BytesIO()
+        image.name = "statistics.png"
+
+        canvas.print_png(image)
+        image.seek(0)
+
+        fig.clear()
+
+        return image
+
+@bot.callback_query_handler(
+    func=lambda call: call.data in (
+        "stats_week",
+        "stats_month",
+        "stats_year"
+    )
+)
+def handle_statistics(call):
+
+    user = get_user_by_telegram_id(call.from_user.id)
+
+    if (
+        not user
+        or user["status"] != "active"
+        or call.message.chat.type != "private"
+    ):
+        bot.answer_callback_query(
+            call.id,
+            "Нет доступа.",
+            show_alert=True
+        )
+        return
+
+    bot.answer_callback_query(call.id)
+
+    chat_id = call.message.chat.id
+
+    today = datetime.now(MOSCOW_TZ).date()
+    end_date = today + timedelta(days=1)
+
+    # Статистика за неделю
+    if call.data == "stats_week":
+
+        title = "Доход за неделю"
+
+        start_date = today - timedelta(days=6)
+
+        dates = [
+            start_date + timedelta(days=i)
+            for i in range(7)
+        ]
+
+        labels = [
+            day.strftime("%d.%m")
+            for day in dates
+        ]
+
+        keys = [
+            day.strftime("%Y-%m-%d")
+            for day in dates
+        ]
+
+        by_month = False
+
+    # Статистика за месяц
+    elif call.data == "stats_month":
+
+        title = "Доход за месяц"
+
+        start_date = today - timedelta(days=29)
+
+        dates = [
+            start_date + timedelta(days=i)
+            for i in range(30)
+        ]
+
+        labels = [
+            day.strftime("%d.%m")
+            for day in dates
+        ]
+
+        keys = [
+            day.strftime("%Y-%m-%d")
+            for day in dates
+        ]
+
+        by_month = False
+
+    # Статистика за год
+    else:
+
+        title = "Доход за год"
+
+        month_names = [
+            "Янв", "Фев", "Мар", "Апр",
+            "Май", "Июн", "Июл", "Авг",
+            "Сен", "Окт", "Ноя", "Дек"
+        ]
+
+        dates = []
+
+        for i in range(11, -1, -1):
+
+            year, month = divmod(
+                today.year * 12 + today.month - 1 - i,
+                12
+            )
+
+            dates.append(
+                today.replace(
+                    year=year,
+                    month=month + 1,
+                    day=1
+                )
+            )
+
+        start_date = dates[0]
+
+        labels = [
+            month_names[day.month - 1]
+            for day in dates
+        ]
+
+        keys = [
+            day.strftime("%Y-%m")
+            for day in dates
+        ]
+
+        by_month = True
+
+    # Получаем данные из базы
+    statistics = get_income_statistics(
+        user["id"],
+        start_date,
+        end_date,
+        by_month
+    )
+
+    # Если в определённый день дохода нет, ставим ноль
+    amounts = [
+        statistics.get(key, 0)
+        for key in keys
+    ]
+
+    if not any(amounts):
+
+        bot.send_message(
+            chat_id,
+            "📭 За выбранный период доходов пока нет."
+        )
+        return
+
+    interval = (
+        f"{start_date.strftime('%d.%m.%Y')} — "
+        f"{today.strftime('%d.%m.%Y')}"
+    )
+
+    image = create_income_chart(
+        labels,
+        amounts,
+        title,
+        interval
+    )
+
+    total = sum(amounts)
+    maximum = max(amounts)
+
+    best_period = labels[amounts.index(maximum)]
+
+    with image:
+
+        bot.send_photo(
+            chat_id,
+            image,
+            caption=(
+                f"📊 {title}\n\n"
+                f"📅 {interval}\n\n"
+                f"💰 Общий доход: {format_money(total)}\n"
+                f"🏆 Максимум: {format_money(maximum)}\n"
+                f"💎 Лучший период: {best_period}"
+            )
+        )
+
+def create_history_page(user_id, page=0):
+
+    incomes = get_income_history(user_id)
+
+    if not incomes:
+        return "📭 История доходов пока пуста.", None
+
+    pages = []
+    current_page = ""
+    count = 0
+
+    for income in incomes:
+
+        income_date = datetime.fromisoformat(
+            income["created_at"]
+        ).strftime("%d.%m.%Y")
+
+        amount = format_money(income["amount"])
+
+        service = income["service"] or "Без описания"
+
+        record = (
+            f"📅 {income_date}\n"
+            f"💰 {amount}\n"
+            f"📝 {service}\n"
+        )
+
+        # Учитываем ограничение длины сообщений Telegram
+        if current_page and (
+            count >= 8
+            or len((current_page + record).encode("utf-16-le")) > 7500
+        ):
+            pages.append(current_page)
+            current_page = ""
+            count = 0
+
+        while len(record.encode("utf-16-le")) > 7500:
+            pages.append(record[:1800])
+            record = "📝 Продолжение:\n" + record[1800:]
+
+        current_page += record
+        count += 1
+
+    if current_page:
+        pages.append(current_page)
+
+    total_pages = len(pages)
+
+    page = max(0, min(page, total_pages - 1))
+
+    text = (
+        "📋 История доходов\n\n"
+        f"Всего записей: {len(incomes)}\n"
+        f"Страница: {page + 1} из {total_pages}\n\n"
+        + pages[page]
+    )
+
+    markup = InlineKeyboardMarkup(row_width=2)
+
+    buttons = []
+
+    if page > 0:
+        buttons.append(
+            InlineKeyboardButton(
+                "⬅️ Назад",
+                callback_data=f"history:{page - 1}"
+            )
+        )
+
+    if page < total_pages - 1:
+        buttons.append(
+            InlineKeyboardButton(
+                "Вперёд ➡️",
+                callback_data=f"history:{page + 1}"
+            )
+        )
+
+    if buttons:
+        markup.add(*buttons)
+    else:
+        markup = None
+
+    return text, markup
+
+@bot.message_handler(
+    func=lambda message: message.text == "📋 История доходов"
+)
+def show_income_history(message):
+
+    user = get_user_by_telegram_id(message.from_user.id)
+
+    if not user or user["status"] != "active":
+        bot.send_message(message.chat.id, "Нет доступа.")
+        return
+
+    if message.chat.type != "private":
+        bot.send_message(message.chat.id, "Открой личный чат с ботом.")
+        return
+
+    text, markup = create_history_page(user["id"])
+
+    bot.send_message(
+        message.chat.id,
+        text,
+        reply_markup=markup,
+        disable_web_page_preview=True
+    )
+
+
+@bot.callback_query_handler(
+    func=lambda call: bool(call.data)
+    and call.data.startswith("history:")
+)
+def handle_history_page(call):
+
+    user = get_user_by_telegram_id(call.from_user.id)
+
+    if (
+        not user
+        or user["status"] != "active"
+        or call.message.chat.type != "private"
+    ):
+        bot.answer_callback_query(
+            call.id,
+            "Нет доступа.",
+            show_alert=True
+        )
+        return
+
+    bot.answer_callback_query(call.id)
+
+    page_text = call.data.split(":")[1]
+
+    if not page_text.isdigit():
+        return
+
+    page = int(page_text)
+
+    text, markup = create_history_page(
+        user["id"],
+        page
+    )
+
+    if text != call.message.text:
+
+        bot.edit_message_text(
+            text=text,
+            chat_id=call.message.chat.id,
+            message_id=call.message.message_id,
+            reply_markup=markup,
+            disable_web_page_preview=True
+        )
 
 @bot.message_handler(commands=["start"])
 def start(message):

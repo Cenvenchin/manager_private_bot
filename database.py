@@ -348,7 +348,6 @@ def get_user_total_income(user_id, period=""):
 
         return result["total"]
 
-
 def get_user_income_periods(user_id, month=""):
     """Возвращает месяцы с доходами или дни с доходами за указанный месяц."""
     with get_connection() as conn:
@@ -366,4 +365,49 @@ def get_user_income_periods(user_id, month=""):
 
         return [row["period"] for row in rows]
 
+def get_income_statistics(user_id, start_date, end_date, by_month=False):
+    """Получает суммы доходов по дням или месяцам."""
 
+    date_length = 7 if by_month else 10
+
+    with get_connection() as conn:
+
+        rows = conn.execute("""
+            SELECT
+                substr(created_at, 1, ?) AS period,
+                SUM(amount) AS total
+            FROM incomes
+            WHERE user_id = ?
+              AND created_at >= ?
+              AND created_at < ?
+            GROUP BY period
+            ORDER BY period
+        """, (
+            date_length,
+            user_id,
+            start_date.isoformat(),
+            end_date.isoformat()
+        )).fetchall()
+
+        return {
+            row["period"]: row["total"]
+            for row in rows
+        }
+
+
+def get_income_history(user_id):
+    """Получает историю доходов пользователя."""
+
+    with get_connection() as conn:
+
+        rows = conn.execute("""
+            SELECT
+                amount,
+                service,
+                created_at
+            FROM incomes
+            WHERE user_id = ?
+            ORDER BY created_at DESC, id DESC
+        """, (user_id,)).fetchall()
+
+        return [dict(row) for row in rows]
