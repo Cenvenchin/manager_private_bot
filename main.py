@@ -892,6 +892,7 @@ def create_history_page(user_id, page=0):
             f"📅 {income_date}\n"
             f"💰 {amount}\n"
             f"📝 {service}\n"
+            f"_______________\n\n"
         )
 
         # Учитываем ограничение длины сообщений Telegram
