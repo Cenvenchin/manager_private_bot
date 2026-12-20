@@ -515,11 +515,11 @@ def show_statistics(message):
             callback_data="stats_week"
         ),
         InlineKeyboardButton(
-            "🗓 За месяц",
+            "🛢️ За месяц",
             callback_data="stats_month"
         ),
         InlineKeyboardButton(
-            "📈 За год",
+            "📊 За год",
             callback_data="stats_year"
         )
     )
@@ -773,7 +773,6 @@ def handle_statistics(call):
 
         by_month = False
 
-    # Статистика за год
     else:
 
         title = "Доход за год"
@@ -833,7 +832,7 @@ def handle_statistics(call):
 
         bot.send_message(
             chat_id,
-            "📭 За выбранный период доходов пока нет."
+            "За выбранный период доходов пока нет😪"
         )
         return
 
@@ -873,7 +872,7 @@ def create_history_page(user_id, page=0):
     incomes = get_income_history(user_id)
 
     if not incomes:
-        return "📭 История доходов пока пуста.", None
+        return "История доходов пока пуста😪", None
 
     pages = []
     current_page = ""
